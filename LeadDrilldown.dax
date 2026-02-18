@@ -1,0 +1,270 @@
+// ============================================================================
+// LEAD DRILLDOWN DAX MEASURES
+// ============================================================================
+// Enables drill-down from summary tiles into lead details filtered by:
+//   1. Status  (e.g. Open, Contacted, Qualified, Won, Lost)
+//   2. Tags    (e.g. Hot, Inbound, Referral, etc.)
+//   3. "New"   (created within the user-selected date range)
+//
+// ASSUMED DATA MODEL
+// ------------------
+//   Leads  (fact table)
+//     LeadID          INT        – primary key
+//     LeadName        TEXT
+//     Email           TEXT
+//     Phone           TEXT
+//     Company         TEXT
+//     Source          TEXT
+//     Status          TEXT       – e.g. Open | Contacted | Qualified | Won | Lost
+//     CreatedDate     DATE
+//     LastActivityDate DATE
+//     Owner           TEXT
+//     Revenue         CURRENCY
+//
+//   LeadTags  (bridge / many-to-many)
+//     LeadID          INT        – FK → Leads
+//     TagName         TEXT       – e.g. Hot, Inbound, Referral, Webinar
+//
+//   DateTable  (date dimension, marked as Date Table)
+//     Date            DATE
+//     Year            INT
+//     Quarter         TEXT
+//     Month           TEXT
+//     MonthNumber     INT
+//     WeekNumber      INT
+// ============================================================================
+
+
+// ---------------------------------------------------------------------------
+// 1. CORE COUNTS
+// ---------------------------------------------------------------------------
+
+// Total lead count (respects all slicer / filter context)
+Total Leads =
+COUNTROWS ( Leads )
+
+
+// Leads by status – useful as the base measure for status drill-down
+Leads by Status =
+COUNTROWS ( Leads )
+
+
+// Leads that carry at least one tag matching the current filter context
+Leads by Tag =
+CALCULATE (
+    COUNTROWS ( Leads ),
+    TREATAS (
+        VALUES ( LeadTags[LeadID] ),
+        Leads[LeadID]
+    )
+)
+
+
+// ---------------------------------------------------------------------------
+// 2. "NEW" LEADS – created within the selected date range
+// ---------------------------------------------------------------------------
+
+// New Leads: leads whose CreatedDate falls inside the date slicer range
+New Leads =
+VAR _MinDate = MIN ( DateTable[Date] )
+VAR _MaxDate = MAX ( DateTable[Date] )
+RETURN
+    CALCULATE (
+        COUNTROWS ( Leads ),
+        Leads[CreatedDate] >= _MinDate,
+        Leads[CreatedDate] <= _MaxDate
+    )
+
+
+// Boolean flag column (calculated column on Leads table) to mark "new"
+// Add this as a Calculated Column on the Leads table:
+//   IsNew =
+//   IF (
+//       Leads[CreatedDate] >= MIN ( DateTable[Date] )
+//           && Leads[CreatedDate] <= MAX ( DateTable[Date] ),
+//       "New",
+//       "Existing"
+//   )
+//
+// NOTE: Because calculated columns don't respond to slicer context,
+// use the measure version below instead for dynamic filtering.
+
+Is New Lead (Measure) =
+VAR _MinDate = MIN ( DateTable[Date] )
+VAR _MaxDate = MAX ( DateTable[Date] )
+VAR _Created = SELECTEDVALUE ( Leads[CreatedDate] )
+RETURN
+    IF (
+        _Created >= _MinDate && _Created <= _MaxDate,
+        "New",
+        "Existing"
+    )
+
+
+// ---------------------------------------------------------------------------
+// 3. STATUS BREAKDOWN MEASURES
+// ---------------------------------------------------------------------------
+
+Open Leads =
+CALCULATE ( [Total Leads], Leads[Status] = "Open" )
+
+Contacted Leads =
+CALCULATE ( [Total Leads], Leads[Status] = "Contacted" )
+
+Qualified Leads =
+CALCULATE ( [Total Leads], Leads[Status] = "Qualified" )
+
+Won Leads =
+CALCULATE ( [Total Leads], Leads[Status] = "Won" )
+
+Lost Leads =
+CALCULATE ( [Total Leads], Leads[Status] = "Lost" )
+
+
+// New leads broken down by status
+New Open Leads =
+CALCULATE ( [New Leads], Leads[Status] = "Open" )
+
+New Contacted Leads =
+CALCULATE ( [New Leads], Leads[Status] = "Contacted" )
+
+New Qualified Leads =
+CALCULATE ( [New Leads], Leads[Status] = "Qualified" )
+
+New Won Leads =
+CALCULATE ( [New Leads], Leads[Status] = "Won" )
+
+New Lost Leads =
+CALCULATE ( [New Leads], Leads[Status] = "Lost" )
+
+
+// ---------------------------------------------------------------------------
+// 4. TAG-BASED MEASURES
+// ---------------------------------------------------------------------------
+
+// Count of leads with a specific tag (works when TagName is on a slicer)
+Leads with Selected Tag =
+VAR _TagLeadIDs =
+    CALCULATETABLE (
+        VALUES ( LeadTags[LeadID] ),
+        TREATAS ( VALUES ( LeadTags[TagName] ), LeadTags[TagName] )
+    )
+RETURN
+    CALCULATE (
+        COUNTROWS ( Leads ),
+        TREATAS ( _TagLeadIDs, Leads[LeadID] )
+    )
+
+
+// New leads that also match the selected tag(s)
+New Leads with Selected Tag =
+VAR _MinDate = MIN ( DateTable[Date] )
+VAR _MaxDate = MAX ( DateTable[Date] )
+VAR _TagLeadIDs =
+    CALCULATETABLE (
+        VALUES ( LeadTags[LeadID] ),
+        TREATAS ( VALUES ( LeadTags[TagName] ), LeadTags[TagName] )
+    )
+RETURN
+    CALCULATE (
+        COUNTROWS ( Leads ),
+        TREATAS ( _TagLeadIDs, Leads[LeadID] ),
+        Leads[CreatedDate] >= _MinDate,
+        Leads[CreatedDate] <= _MaxDate
+    )
+
+
+// Comma-separated list of tags for a single lead (for detail rows)
+Lead Tags List =
+VAR _LeadID = SELECTEDVALUE ( Leads[LeadID] )
+RETURN
+    CONCATENATEX (
+        FILTER ( LeadTags, LeadTags[LeadID] = _LeadID ),
+        LeadTags[TagName],
+        ", ",
+        LeadTags[TagName], ASC
+    )
+
+
+// ---------------------------------------------------------------------------
+// 5. REVENUE / VALUE MEASURES
+// ---------------------------------------------------------------------------
+
+Total Pipeline Value =
+SUM ( Leads[Revenue] )
+
+New Leads Pipeline Value =
+VAR _MinDate = MIN ( DateTable[Date] )
+VAR _MaxDate = MAX ( DateTable[Date] )
+RETURN
+    CALCULATE (
+        SUM ( Leads[Revenue] ),
+        Leads[CreatedDate] >= _MinDate,
+        Leads[CreatedDate] <= _MaxDate
+    )
+
+Avg Revenue per Lead =
+AVERAGE ( Leads[Revenue] )
+
+
+// ---------------------------------------------------------------------------
+// 6. CONVERSION RATE
+// ---------------------------------------------------------------------------
+
+Conversion Rate =
+DIVIDE ( [Won Leads], [Total Leads], 0 )
+
+New Lead Conversion Rate =
+DIVIDE ( [New Won Leads], [New Leads], 0 )
+
+
+// ---------------------------------------------------------------------------
+// 7. DRILLDOWN DETAIL TABLE (use in a visual-level filter or as a measure)
+// ---------------------------------------------------------------------------
+//
+// RECOMMENDED VISUAL SETUP:
+//
+// PAGE 1 – Summary Dashboard
+//   • Card visuals  → [Total Leads], [New Leads], [Conversion Rate]
+//   • Bar chart     → Leads[Status] on Axis, [Total Leads] on Values
+//   • Bar chart     → LeadTags[TagName] on Axis, [Leads with Selected Tag] on Values
+//   • Slicers       → DateTable[Date] (range), Leads[Status], LeadTags[TagName]
+//
+//   Set up DRILLTHROUGH to Page 2 for all charts.
+//
+// PAGE 2 – Lead Detail (Drillthrough Target)
+//   • Table / Matrix visual with columns:
+//       Leads[LeadName]
+//       Leads[Email]
+//       Leads[Phone]
+//       Leads[Company]
+//       Leads[Source]
+//       Leads[Status]
+//       Leads[CreatedDate]
+//       Leads[LastActivityDate]
+//       Leads[Owner]
+//       Leads[Revenue]
+//       [Lead Tags List]          ← measure
+//       [Is New Lead (Measure)]   ← measure
+//
+//   • Drillthrough filters:
+//       Leads[Status]             (receives status from Page 1)
+//       LeadTags[TagName]         (receives tag from Page 1)
+//       DateTable[Date]           (receives date range from Page 1)
+//
+//   • Add a "Back" button so users can return to the summary.
+
+
+// ---------------------------------------------------------------------------
+// 8. DYNAMIC TITLE MEASURES (optional – for contextual page headers)
+// ---------------------------------------------------------------------------
+
+Drilldown Title =
+VAR _Status = SELECTEDVALUE ( Leads[Status], "All Statuses" )
+VAR _Tag    = SELECTEDVALUE ( LeadTags[TagName], "All Tags" )
+VAR _Min    = FORMAT ( MIN ( DateTable[Date] ), "MMM DD, YYYY" )
+VAR _Max    = FORMAT ( MAX ( DateTable[Date] ), "MMM DD, YYYY" )
+RETURN
+    "Leads | Status: " & _Status
+    & " | Tag: " & _Tag
+    & " | " & _Min & " – " & _Max
